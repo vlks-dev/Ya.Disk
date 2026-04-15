@@ -44,12 +44,16 @@ func (c *Client) Transcribe(localPath string) (string, error) {
 		return "", err
 	}
 
+	// http.Client потокобезопасен: несколько горутин могут вызывать Transcribe параллельно.
+	// Если HTTP задан снаружи (как в cmd/yadisk-worker) — используем его; не перетираем
+	// из‑за Timeout, иначе на каждый вызов создавался бы новый Client.
 	client := c.HTTP
 	if client == nil {
-		client = http.DefaultClient
-	}
-	if c.Timeout > 0 {
-		client = &http.Client{Timeout: c.Timeout}
+		if c.Timeout > 0 {
+			client = &http.Client{Timeout: c.Timeout}
+		} else {
+			client = http.DefaultClient
+		}
 	}
 
 	req, err := http.NewRequest(http.MethodPost, c.URL, &buf)

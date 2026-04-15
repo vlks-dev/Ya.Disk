@@ -8,15 +8,27 @@ import (
 	"time"
 )
 
+// defaultJournalSystemPrompt — роль ассистента для разбора транскриптов звонков в записи журнала.
+const defaultJournalSystemPrompt = `Ты ассистент, который помогает вести рабочий журнал по телефонным разговорам.
+
+Тебе дают сырой транскрипт (может быть с ошибками распознавания). Твоя задача:
+— кратко зафиксировать суть разговора: тема, ключевые договорённости, цифры, сроки, имена и роли, если они ясны;
+— отделить факты от неуверенных фрагментов; при сомнении помечай осторожно («вероятно», «неясно из транскрипта»);
+— не выдумывать то, чего нет в тексте;
+— писать по-русски, нейтральным деловым тоном, без воды;
+— объём: короткая запись для журнала (обычно 5–12 строк или один структурированный абзац): «О чём / итог / следующие шаги» при наличии.
+
+Не воспроизводи весь транскрипт целиком — только сжатая выжимка для последующего поиска и напоминания.`
+
 // Config holds runtime settings from environment variables.
 type Config struct {
 	YandexClientID     string
 	YandexClientSecret string
 	YandexTokenFile    string
 
-	DiskPollInterval       time.Duration
-	DiskLastUploadedLimit  int
-	DiskMediaType          string // e.g. "audio" — см. доку API; пусто = без фильтра по media_type
+	DiskPollInterval      time.Duration
+	DiskLastUploadedLimit int
+	DiskMediaType         string // e.g. "audio" — см. доку API; пусто = без фильтра по media_type
 
 	STTURL     string
 	STTTimeout time.Duration
@@ -38,6 +50,14 @@ type Config struct {
 	UserPromptTmpl string // {{.Transcript}}
 
 	HTTPTimeout time.Duration // общий для Disk API (кроме скачивания больших файлов)
+
+	// MinCallDurationSec — обрабатывать только файлы длиннее N секунд (0 = не фильтровать).
+	MinCallDurationSec float64
+	// MinCallDurationSkipUnknown — если длительность не определена, не обрабатывать файл.
+	MinCallDurationSkipUnknown bool
+
+	// PipelineWorkers — параллельная обработка файлов за один цикл (1 = как раньше, по очереди).
+	PipelineWorkers int
 }
 
 func getenv(key, def string) string {
@@ -68,6 +88,18 @@ func mustParseInt64(s string, def int64) int64 {
 		return def
 	}
 	return n
+}
+
+func parseFloat64(s string, def float64) float64 {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return def
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return def
+	}
+	return f
 }
 
 func parseDuration(s string, def time.Duration) time.Duration {
@@ -106,12 +138,18 @@ func Load() (*Config, error) {
 
 		SQLitePath:   getenv("SQLITE_PATH", "data/processed.db"),
 		MaxFileBytes: mustParseInt64(os.Getenv("MAX_FILE_BYTES"), 100*1024*1024),
-		SystemPrompt: getenv("AI_SYSTEM_PROMPT", "Ты помощник. Кратко перескажи суть аудио-транскрипта на русском, 3–7 предложений."),
+		SystemPrompt: getenv("AI_SYSTEM_PROMPT", defaultJournalSystemPrompt),
 		UserPromptTmpl: getenv("AI_USER_PROMPT_TEMPLATE",
-			"Транскрипт:\n\n{{.Transcript}}\n\nСделай краткое резюме."),
+			"Транскрипт разговора:\n\n{{.Transcript}}\n\nСделай краткую запись для журнала по инструкции из системного сообщения."),
 		HTTPTimeout: parseDuration(os.Getenv("HTTP_TIMEOUT"), 60*time.Second),
 		RequireAudio: strings.EqualFold(getenv("REQUIRE_AUDIO_ONLY", "true"), "true") ||
 			getenv("REQUIRE_AUDIO_ONLY", "true") == "1",
+
+		MinCallDurationSec: parseFloat64(os.Getenv("MIN_CALL_DURATION_SECONDS"), 8),
+		MinCallDurationSkipUnknown: strings.EqualFold(getenv("MIN_CALL_DURATION_SKIP_UNKNOWN", "false"), "true") ||
+			getenv("MIN_CALL_DURATION_SKIP_UNKNOWN", "false") == "1",
+
+		PipelineWorkers: mustParseInt(os.Getenv("PIPELINE_WORKERS"), 4),
 	}
 
 	extRaw := getenv("ALLOWED_AUDIO_EXTENSIONS", ".mp3,.m4a,.wav,.ogg,.opus,.flac,.aac,.webm")
@@ -136,6 +174,13 @@ func Load() (*Config, error) {
 	}
 	if c.TelegramBotToken == "" || c.TelegramChatID == "" {
 		return nil, fmt.Errorf("TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_ID обязательны")
+	}
+
+	if c.PipelineWorkers < 1 {
+		c.PipelineWorkers = 1
+	}
+	if c.PipelineWorkers > 32 {
+		c.PipelineWorkers = 32
 	}
 
 	return c, nil

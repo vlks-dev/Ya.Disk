@@ -50,14 +50,32 @@ go build -o yadisk-worker ./cmd/yadisk-worker
 yadisk-worker
 ```
 
+### Параллельная обработка
+
+Переменная **`PIPELINE_WORKERS`** (1–32, по умолчанию **4**) задаёт размер пула горутин: за один цикл `last-uploaded` все отобранные новые файлы обрабатываются **конкурентно** (скачивание → STT → AI → Telegram). Значение **1** ведёт себя как последовательная обработка. Учитывайте лимиты STT, AI и Telegram при увеличении числа воркеров.
+
+## Звонки по длительности
+
+По умолчанию обрабатываются **только** файлы **длиннее `MIN_CALL_DURATION_SECONDS` секунд** (8). Короткие записи помечаются в SQLite как обработанные и в Telegram не отправляются.
+
+Длительность определяется локально после скачивания (WAV, MP3, M4A/MP4). Для форматов без разбора: при `MIN_CALL_DURATION_SKIP_UNKNOWN=true` файл пропускается; иначе фильтр по длительности не применяется.
+
+## Telegram
+
+Сообщения отправляются с **`parse_mode=HTML`**. Транскрипт **всегда** в блоке `<blockquote>` (цитата в клиентах Telegram). При успехе AI сначала идёт **резюме**, затем цитата с полным распознанным текстом; при ошибке AI — предупреждение и тот же формат цитаты с транскриптом.
+
 ## Контракты
 
 - **Диск**: `Authorization: OAuth <access_token>`; `GET .../disk/resources/last-uploaded`; скачивание через `resources/download` → `href`.
 - **STT**: `POST` multipart, поле файла `audio`, ответ JSON `{"text":"..."}` (как в типичном Whisper-сервисе).
 - **AI**: `POST {AI_BASE_URL}/chat/completions`, заголовок `Authorization: Bearer <AI_API_KEY>`, тело в формате OpenAI Chat Completions.
-- **Telegram**: `https://api.telegram.org/bot<token>/sendMessage`, JSON с `chat_id` и опционально `message_thread_id`.
+- **Telegram**: `sendMessage` с `parse_mode=HTML` (резюме + транскрипт в `<blockquote>`).
 
 Дедупликация: пара `resource_id` + `revision` в SQLite (`SQLITE_PATH`).
+
+## Системный промпт AI по умолчанию
+
+Роль — ассистент для **кратких записей в журнал** по транскриптам звонков. Текст зашит в коде (`internal/config/config.go`, константа `defaultJournalSystemPrompt`); переопределение через переменную **`AI_SYSTEM_PROMPT`**. Краткая суть: сжатая выжимка по-русски, факты без выдумок, структура «с кем / о чём / итог / шаги», без полного пересказа транскрипта.
 
 ## Лицензия
 

@@ -159,6 +159,6 @@ func runWorker() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	log.Printf("воркер запущен, интервал %s", cfg.DiskPollInterval)
+	log.Printf("воркер запущен, интервал %s, параллельных обработок за цикл: %d", cfg.DiskPollInterval, cfg.PipelineWorkers)
 	return runner.Loop(ctx)
 }
